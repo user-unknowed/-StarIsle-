@@ -49,6 +49,20 @@ object RetrofitFactory {
      * 本地模型推理（1.5B，CPU/GPU）耗时明显高于云端 API，
      * 读超时放宽到 120 秒，避免长回复被提前中断。
      */
+    /** 学生端业务接口（知识库 / 量表 / 树人互助 / 打卡），读超时 30s */
+    fun createStudent(baseUrl: String): StudentApiService {
+        val client = okHttpClient().newBuilder()
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        return Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(StudentApiService::class.java)
+    }
+
     fun createLocalChat(baseUrl: String): LocalChatApiService {
         val client = okHttpClient().newBuilder()
             .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)

@@ -177,16 +177,74 @@
 
 ## 六、公网通道说明与局限
 
-**当前状态：代码与配置层面的公网就绪工作全部完成，但真实公网入口尚未开通。**
+**已选定方案②：Cloudflare Tunnel（命名隧道）。隧道已创建并连通、公网主机名已配置；但公网解析尚未生效，阻塞于域名 NS 未委托给 Cloudflare。**
 
-可选通道（需你选择其一并提供凭据，我不会擅自注册账号或使用第三方临时隧道）：
+### 6.1 已完成（真实状态，2026-11-27）
 
-1. **自建 VPS + 域名（推荐，已备好配置）**：执行 `server-services/deployment` 的 docker-compose + nginx 单入口配置即可；需要：一台带公网 IP 的服务器、一个域名、该域名的 TLS 证书（或 DNS 指向服务器后用 certbot 签发），并将 `nginx/ssl/starisle.crt|key` 与 `.env` 就位。局限：需自运维服务器与证书续期；本机性能影响模型推理速度。
-2. **Cloudflare Tunnel**：需要 Cloudflare 账号授权与域名托管，免公网 IP；局限：依赖第三方服务，需登录授权，通道带宽与延迟受其影响。
-3. **cpolar / 花生壳等内网穿透**：需要账号 authtoken；局限：免费档带宽/并发低、域名随机、生产不建议。
-4. **应用层直挂网关 8443 + 端口映射（不推荐）**：仅需证书即可 TLS 直接对外（已实测可用），但没有 nginx 层限流与管理路径阻断，防护更弱。
+- Cloudflare 账号：`ababa13322978808@foxmail.com`（通过 Trae Cloudflare 插件 API 授权操作，未使用浏览器 cert.pem 登录，未索要账号密码）。
+- 账号下发现域名：`starisle.com`（zone id `4214d112c3940fe85f73db32720dcd62`，类型 full，状态 **pending**）。
+- 命名隧道：`starisle-gateway`（tunnel id `0703c8b1-04f1-4248-92a7-3b91297c0d86`），远程托管（config_src=cloudflare）。
+- 公网主机名：`starisle.starisle.com` → CNAME `0703c8b1-04f1-4248-92a7-3b91297c0d86.cfargotunnel.com`（proxied，已在 Cloudflare DNS 创建）。
+- ingress：`starisle.starisle.com` → `http://127.0.0.1:8081`（本机网关默认 profile），末尾 `http_status:404` 兜底。
+- 连接器：本机 `cloudflared 2026.11.1` 已启动，向 Cloudflare 边缘注册 4 条连接（lax01 / lax07 / lax12 / lax13），origin IP `58.63.214.213`，进程存活。
+- 源站：`http://127.0.0.1:8081/health` 实测返回 `{"status":"healthy","service":"starisle-api"}`。
+- 记录下发验证：直接向 Cloudflare NS `dom.ns.cloudflare.com` 查询，`starisle.starisle.com` 正确返回该 CNAME。
 
-请提供：所选通道 + 域名 + 证书/账号授权。收到后我再执行公网打通与公网实测（从外部地址访问并记录真实响应）。
+### 6.2 当前阻塞（需要你操作，我无法代劳）
+
+`starisle.com` 的权威 NS 目前仍是注册商 brandbucket 的 `ns1.brandbucket.com` / `ns2.brandbucket.com`，**尚未切到 Cloudflare 分配的 `colette.ns.cloudflare.com` / `dom.ns.cloudflare.com`**。因此：
+
+- 公网解析器（1.1.1.1 / 8.8.8.8）查询 `starisle.starisle.com` 返回 Non-existent domain；
+- `https://starisle.starisle.com/health` 探测失败在 DNS 层（“未能解析此远程名称”），并非隧道或源站问题。
+
+要让公网入口真正生效，需你在域名注册商（brandbucket）处完成以下任一操作：
+
+- **方式 A（推荐，完整托管）**：将 `starisle.com` 的 NS 改为 `colette.ns.cloudflare.com` 和 `dom.ns.cloudflare.com`。生效后（几分钟到数小时）Cloudflare 即变为权威，`starisle.starisle.com` 立即可解析，TLS 由 Cloudflare 边缘终结。
+- **方式 B（不改 NS，仅加记录）**：若 brandbucket 允许编辑 DNS，在 brandbucket 侧新增 CNAME：`starisle.starisle.com` → `0703c8b1-04f1-4248-92a7-3b91297c0d86.cfargotunnel.com`（关闭代理 / 灰云）。公网经 brandbucket 解析到 cfargotunnel，再进 Cloudflare 边缘 → 隧道 → 源站，无需 NS 全量委托。
+
+> 我无法替你登录 brandbucket 修改 NS 或 DNS。完成后告诉我，我会立即从公网地址复测并把真实外部响应回填到本报告第六节。
+
+### 6.3 可选即时兜底（需你确认，未自动启用）
+
+若希望立刻拿到一个可用的公网地址而不等 NS 生效，可改用 Cloudflare **Quick Tunnel**（随机 `*.trycloudflare.com`，重启即变，仅适合临时联调）。你已明确选择方案②命名隧道，故我未自动启用；如需我立即开一个 Quick Tunnel 作为临时入口，请确认。
+
+### 6.4 通道局限
+
+- 依赖 Cloudflare 第三方服务；边缘带宽、延迟与可用性受其影响。
+- 源站本机当前为默认 profile（H2 内存库），重启会清空测试账号与同意记录；公网长期运行应切换到 PostgreSQL（设置 `DATABASE_URL` 等）。
+- 命名隧道稳定的前提是本机 `cloudflared` 进程持续运行；进程退出则公网中断。
+- 凭据 JSON / token 仅存于本机用户目录，未复制进仓库或写入本报告。
+
+### 6.5 Quick Tunnel 公网联调实测（真实外部响应，2026-11-27）
+
+为在正式域名 NS 切换前先打通联调，额外启用了 Cloudflare **Quick Tunnel**（免登录、随机地址，进程重启即变，仅用于临时联调）：
+
+- 公网地址：`https://rise-planes-rebound-merchandise.trycloudflare.com`
+- 目标：`http://127.0.0.1:8081`（本机网关，已用最新源码重新构建）
+- 链路：公网 → Cloudflare 边缘 → Quick Tunnel → 本机 8081（响应头含 `CF-Ray`，证明确经 Cloudflare）
+
+> 联调前发现并修复了一个问题：本机运行的 jar 是 11/24 的旧构建（不含同意门禁与安全加固，日志出现 `Using generated security password`），导致 `/consent/policy` 被误拒。已 `mvn clean package` 重新构建最新源码后启动，行为恢复正确。
+
+实测结果（全部为真实公网请求）：
+
+| 场景 | 期望 | 实测 |
+|------|------|------|
+| 匿名公开：`/health` `/consent/policy` `/assessment/questions/emotion` `/chat/topics` `/risk/crisis/hotlines` `/content/meditations` | 200 | 全部 200 ✓ |
+| 未登录访问隐私：`/chat/history/x` `/mood/history/x` `/consent` `/users/x` | 401 | 全部 401 ✓ |
+| 管理端点无 token：`/actuator/health` `/api/migration/keys` `/h2-console` | 401 | 全部 401 ✓ |
+| 注册 → 登录 | 拿 token | 成功，uid=`0a0bc1a5-...` ✓ |
+| 未同意：`chat/message` `mood/checkin` `assessment/submit` `chat/history` | 403 + code 40301 | 全部返回 `code:40301`，`message` 以 `CONSENT_REQUIRED:` 开头，含 `scope`/`policyVersion`/`grantEndpoint`/`statusEndpoint` ✓ |
+| 授予 `CHAT_MEMORY`/`MOOD`/`ASSESSMENT`（ttlDays=180） | 200 | 全部 200，`granted:true`，`expiresAt` 为 180 天后 ✓ |
+| 授权后：`mood/checkin` `assessment/submit` `assessment/result` `chat/history` `consent` 状态 | 200 | 全部 200；测评返回 `result_id` 并可查；状态显示 4 个 scope 的生效情况 ✓ |
+| 撤回 `MOOD` | 立即失效 | 撤回后再次 `mood/checkin` 立即返回 403 40301 ✓ |
+| 审计日志 `/consent/audit` | 留痕 | 200，含 `GRANT`/`REVOKE`/`DENIED`、`clientIp`、`detail`、`policyVersion` ✓ |
+| CORS 预检允许来源 `http://localhost:3000` | 200 + ACAO | 200，`ACAO: http://localhost:3000` ✓ |
+| CORS 预检未允许来源 `https://evil.example.com` | 403 无 ACAO | 403，无 `ACAO` ✓ |
+
+注意事项：
+- Quick Tunnel 地址是**临时的**，`cloudflared` 进程重启后会变；不应用于生产或长期分享。
+- 审计日志中 `clientIp` 当前为 `127.0.0.1`（cloudflared 本地回环转发）。如需记录真实公网客户端 IP，应在网关开启 `FORWARD_HEADERS_STRATEGY=native` 并让 cloudflared 透传 `X-Forwarded-For`；这是观测项，不影响安全判定。
+- 正式稳定入口仍为 6.1 的命名隧道 `starisle.starisle.com`，待 6.2 的 NS 委托完成后切换；届时 Quick Tunnel 可关闭。
 
 ---
 

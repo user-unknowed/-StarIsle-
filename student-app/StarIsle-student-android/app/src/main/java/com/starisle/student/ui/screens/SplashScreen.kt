@@ -1,11 +1,15 @@
 package com.starisle.student.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,36 +20,47 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.starisle.student.theme.StarNightBlue
 import com.starisle.student.theme.WarmOrange
+import com.starisle.student.theme.WarmOrangeLight
+import com.starisle.student.ui.compliance.FirstLaunchConsentDialog
+import com.starisle.student.ui.viewmodel.ComplianceViewModel
 import kotlinx.coroutines.delay
 
 /**
  * 启动页（对应 Dart lib/screens/splash_screen.dart）。
  *
  * 行为：
- * 1. 显示品牌视觉 2 秒（Lottie 动画简化为静态图标 + 文字）；
- * 2. 检查 SharedPreferences 的 is_first_launch 标记（暂以默认 false 跳转，
- *    实际项目可在 [StarIsleStudentApp] 注入 DataStore 后通过 ViewModel 读取）；
- * 3. 首次启动调用 [onNavigatePrivacy]，否则调用 [onNavigateHome]。
+ * 1. 显示品牌视觉；未同意《用户协议》《隐私政策》时展示不可关闭的首启弹窗，
+ *    同意前不进入首页；
+ * 2. 同意后延迟片刻进入首页（[onNavigateHome]）；
+ * 3. 底部保留协议与政策入口。
  */
 @Composable
 fun SplashScreen(
     onNavigateHome: () -> Unit,
-    onNavigatePrivacy: () -> Unit,
+    onOpenLegal: (String) -> Unit,
+    viewModel: ComplianceViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(Unit) {
-        // 等待品牌动画播放完毕（Dart Future.delayed 2s）
-        delay(2000)
-        // 暂以直接跳首页，对应 Dart 非 first-launch 分支。
-        // 真实首次启动判定可在 ViewModel 通过 DataStore 读取 is_first_launch。
-        onNavigateHome()
+    val termsAgreed by viewModel.termsAgreed.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    LaunchedEffect(termsAgreed) {
+        // 首启未同意时不跳转，等待弹窗确认
+        if (termsAgreed) {
+            delay(1200)
+            onNavigateHome()
+        }
     }
 
     Box(
@@ -98,6 +113,40 @@ fun SplashScreen(
                 fontSize = 16.sp,
                 color = Color.White,
             )
+
+            Spacer(Modifier.height(48.dp))
+
+            // 合规入口：协议与政策（不阻塞启动）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "查看协议与政策：",
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+                Text(
+                    text = "《用户协议》",
+                    fontSize = 12.sp,
+                    color = WarmOrangeLight,
+                    modifier = Modifier.clickable { onOpenLegal("agreement") },
+                )
+                Text(
+                    text = "《隐私政策》",
+                    fontSize = 12.sp,
+                    color = WarmOrangeLight,
+                    modifier = Modifier.clickable { onOpenLegal("privacy") },
+                )
+            }
         }
+    }
+
+    if (!termsAgreed) {
+        FirstLaunchConsentDialog(
+            onAgree = { viewModel.agreeTerms() },
+            onOpenLegal = onOpenLegal,
+            onExit = { (context as? Activity)?.finish() },
+        )
     }
 }

@@ -45,6 +45,13 @@ interface MemoryDao {
     @Query("SELECT * FROM chat_history WHERE session_id = :sessionId ORDER BY sent_at ASC")
     fun observeChatHistory(sessionId: String): Flow<List<ChatHistory>>
 
+    /** 清除会话内的系统错误气泡（重试成功或再次失败前先清理，保证同一错误只保留一条） */
+    @Query("DELETE FROM chat_history WHERE session_id = :sessionId AND sender_id = 'system'")
+    suspend fun deleteSystemMessages(sessionId: String): Int
+
+    @Query("SELECT * FROM chat_history WHERE session_id = :sessionId ORDER BY sent_at DESC LIMIT 1")
+    suspend fun lastChatMessage(sessionId: String): ChatHistory?
+
     @Query("DELETE FROM chat_history WHERE expires_at IS NOT NULL AND expires_at < :now")
     suspend fun deleteExpiredChatHistory(now: Long): Int
 

@@ -83,4 +83,6 @@ data class ChatUiMessage(
     val content: String,
     val sentAt: Long,
     val isUser: Boolean,
+    /** 仅系统错误气泡使用：重试时可回填的用户原始输入 */
+    val retryText: String? = null,
 )

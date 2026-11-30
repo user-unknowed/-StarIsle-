@@ -5,11 +5,13 @@ import com.starisle.student.data.api.AiApiService
 import com.starisle.student.data.api.LocalChatApiService
 import com.starisle.student.data.api.RetrofitFactory
 import com.starisle.student.data.api.ServerConfig
+import com.starisle.student.data.api.StudentApiService
 import com.starisle.student.data.db.MemoryDao
 import com.starisle.student.data.db.MemoryDatabase
 import com.starisle.student.data.db.MemoryStorageService
 import com.starisle.student.data.repo.AiRepository
 import com.starisle.student.data.repo.MemoryRepository
+import com.starisle.student.data.repo.StudentRepository
 import com.starisle.student.util.MaintenanceScheduler
 import com.starisle.student.util.StorageMonitor
 import dagger.Module
@@ -42,6 +44,19 @@ object AppModule {
     @Singleton
     fun provideLocalChatApiService(): LocalChatApiService =
         RetrofitFactory.createLocalChat(ServerConfig.DEFAULT_AI_BASE_URL)
+
+    /** 学生端业务接口（知识库 / 量表 / 树人互助 / 打卡） */
+    @Provides
+    @Singleton
+    fun provideStudentApiService(): StudentApiService =
+        RetrofitFactory.createStudent(ServerConfig.DEFAULT_AI_BASE_URL)
+
+    @Provides
+    @Singleton
+    fun provideStudentRepository(
+        api: StudentApiService,
+        @ApplicationContext context: Context,
+    ): StudentRepository = StudentRepository(api, context)
 
     @Provides
     @Singleton

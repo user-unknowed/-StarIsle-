@@ -1,7 +1,12 @@
 package com.starisle.student.ui.screens
 
+import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,225 +14,278 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.SentimentDissatisfied
-import androidx.compose.material.icons.filled.SentimentSatisfied
-import androidx.compose.material.icons.filled.SentimentNeutral
-import androidx.compose.material.icons.filled.SentimentVeryDissatisfied
-import androidx.compose.material.icons.filled.SentimentVerySatisfied
+import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.starisle.student.theme.StarNightBlue
+import com.starisle.student.data.db.entity.MoodRecord
 import com.starisle.student.theme.WarmOrange
+import com.starisle.student.ui.viewmodel.HomeViewModel
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * 心情档位（对应 Dart mood_checkin_widget 的 5 档表情）。
+ * 心情档位（严格对应 Flutter chat_tab_screen 的 7 档表情）。
  */
-private data class MoodOption(
-    val label: String,
-    val value: Int,
-    val icon: ImageVector,
-    val tint: Color,
-)
+private data class MoodOption(val emoji: String, val label: String, val value: Int)
 
 private val moodOptions = listOf(
-    MoodOption("很差", 1, Icons.Filled.SentimentVeryDissatisfied, Color(0xFFEF5350)),
-    MoodOption("不好", 2, Icons.Filled.SentimentDissatisfied, Color(0xFFFF9800)),
-    MoodOption("一般", 3, Icons.Filled.SentimentNeutral, Color(0xFFFFC107)),
-    MoodOption("不错", 4, Icons.Filled.SentimentSatisfied, Color(0xFF8BC34A)),
-    MoodOption("很好", 5, Icons.Filled.SentimentVerySatisfied, Color(0xFF4CAF50)),
+    MoodOption("😄", "开心", 1),
+    MoodOption("😊", "平静", 2),
+    MoodOption("😐", "一般", 3),
+    MoodOption("😔", "低落", 4),
+    MoodOption("😢", "难过", 5),
+    MoodOption("😰", "紧张", 6),
+    MoodOption("😡", "生气", 7),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun HomeScreen(navController: NavController? = null) {
-    var selectedMood by remember { mutableStateOf<Int?>(null) }
+private val accentBlue = Color(0xFF6C8CD5)
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("今天感觉怎么样？") },
-                actions = {
-                    IconButton(onClick = { /* TODO: 打开通知设置 */ }) {
-                        Icon(Icons.Filled.Notifications, contentDescription = "通知")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = StarNightBlue,
-                    titleContentColor = Color.White,
-                    actionIconContentColor = Color.White,
-                ),
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
+/**
+ * 情绪打卡内容（供 AI 陪聊 Tab 的「打卡」子页复用）。
+ *
+ * 打卡写入 Room，晴雨表与最近打卡从 Room 读取（离线可见）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CheckInContent(
+    modifier: Modifier = Modifier,
+    navController: NavController? = null,
+    viewModel: HomeViewModel = hiltViewModel(),
+) {
+    val records by viewModel.moods.collectAsStateWithLifecycle()
+    var selected by rememberSaveable { mutableStateOf<Int?>(null) }
+    var intensity by rememberSaveable { mutableFloatStateOf(5f) }
+    var note by rememberSaveable { mutableStateOf("") }
+    var submitting by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+    ) {
+        Text("今天的心情怎么样？", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text("如实选择就好，没有对错之分～", fontSize = 13.sp, color = Color.Gray)
+        Spacer(Modifier.height(16.dp))
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // === 心情打卡区域 ===
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        "心情打卡",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.W600,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+            moodOptions.forEach { mood ->
+                val isSelected = selected == mood.value
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clickable { selected = mood.value }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(52.dp),
                     ) {
-                        items(moodOptions) { mood ->
-                            MoodButton(
-                                mood = mood,
-                                isSelected = selectedMood == mood.value,
-                                onClick = { selectedMood = mood.value },
+                        Text(mood.emoji, fontSize = 30.sp)
+                    }
+                    Text(
+                        mood.label,
+                        fontSize = 12.sp,
+                        color = if (isSelected) accentBlue else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (isSelected) FontWeight.W600 else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text("这种感觉有多强烈？", fontSize = 14.sp, fontWeight = FontWeight.W500)
+        Slider(
+            value = intensity,
+            onValueChange = { intensity = it },
+            valueRange = 1f..10f,
+            steps = 8,
+            colors = SliderDefaults.colors(
+                thumbColor = accentBlue,
+                activeTrackColor = accentBlue,
+            ),
+        )
+        Text("强度：${intensity.toInt()}", fontSize = 12.sp, color = Color.Gray)
+
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("想说点什么？（选填）") },
+            maxLines = 3,
+            shape = RoundedCornerShape(12.dp),
+        )
+
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = {
+                val value = selected
+                if (value == null) {
+                    Toast.makeText(context, "先选一个今天的心情吧～", Toast.LENGTH_SHORT).show()
+                    return@Button
+                }
+                submitting = true
+                keyboard?.hide()
+                scope.launch {
+                    runCatching { viewModel.checkIn(value, note) }
+                        .onSuccess {
+                            Toast.makeText(context, "打卡成功！星宝陪着你", Toast.LENGTH_SHORT).show()
+                            note = ""
+                            selected = null
+                        }
+                        .onFailure {
+                            Toast.makeText(context, "打卡失败，请稍后再试", Toast.LENGTH_SHORT).show()
+                        }
+                    submitting = false
+                }
+            },
+            enabled = !submitting,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+        ) {
+            Text("完成打卡", fontSize = 16.sp)
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("情绪晴雨表", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                val recent = records.take(7)
+                if (recent.isEmpty()) {
+                    Text("暂无心情历史数据", fontSize = 13.sp, color = Color.Gray)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        recent.forEach { record ->
+                            Text(
+                                emojiOf(record.moodValue),
+                                fontSize = 24.sp,
                             )
                         }
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(24.dp))
-
-            // === 情绪晴雨表卡片（简化为静态占位）===
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("情绪晴雨表", fontSize = 18.sp, fontWeight = FontWeight.W600)
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "暂无心情历史数据",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(24.dp))
-
-            // === 星宝快捷入口 ===
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                onClick = { navController?.navigate("chat") },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = { navController?.navigate("chat") },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.SentimentSatisfied,
-                            contentDescription = "星宝",
-                            tint = WarmOrange,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Column {
-                        Text("星宝", fontSize = 18.sp, fontWeight = FontWeight.W600)
-                        Text(
-                            "AI 伙伴，倾听你",
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        )
+        Spacer(Modifier.height(16.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("最近打卡", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                if (records.isEmpty()) {
+                    Text("还没有打卡记录，开始你的第一次吧～", fontSize = 13.sp, color = Color.Gray)
+                } else {
+                    records.take(7).forEach { record ->
+                        RecentRecordRow(record)
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(24.dp))
-
-            // === 今日推荐 ===
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+        Spacer(Modifier.height(16.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            onClick = { navController?.navigate("ai-tools") },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("今日推荐", fontSize = 18.sp, fontWeight = FontWeight.W600)
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.SelfImprovement, contentDescription = null)
-                        Spacer(Modifier.size(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("考前放松")
-                            Text("5分钟冥想", fontSize = 12.sp, color = Color.Gray)
-                        }
-                        Icon(Icons.Filled.PlayCircle, contentDescription = null)
-                    }
+                Icon(Icons.Filled.SelfImprovement, contentDescription = null, tint = WarmOrange)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("考前放松")
+                    Text("5分钟冥想", fontSize = 12.sp, color = Color.Gray)
                 }
+                Icon(Icons.Filled.PlayCircle, contentDescription = null)
             }
         }
     }
 }
 
 @Composable
-private fun MoodButton(
-    mood: MoodOption,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(horizontal = 4.dp),
+private fun RecentRecordRow(record: MoodRecord) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(
-            onClick = onClick,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Icon(
-                imageVector = mood.icon,
-                contentDescription = mood.label,
-                tint = if (isSelected) mood.tint else mood.tint.copy(alpha = 0.5f),
-                modifier = Modifier.size(40.dp),
-            )
+        Text(emojiOf(record.moodValue), fontSize = 20.sp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(labelOf(record.moodValue), fontSize = 14.sp, fontWeight = FontWeight.W500)
+            record.moodNote?.let { note ->
+                Text(note, fontSize = 12.sp, color = Color.Gray)
+            }
         }
-        Text(mood.label, fontSize = 12.sp)
+        Text(
+            formatTime(record.recordedAt),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+        )
     }
 }
+
+private fun emojiOf(value: Int): String =
+    moodOptions.firstOrNull { it.value == value }?.emoji ?: "😊"
+
+private fun labelOf(value: Int): String =
+    moodOptions.firstOrNull { it.value == value }?.label ?: "一般"
+
+private fun formatTime(timestamp: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))

@@ -1,14 +1,25 @@
 package com.starisle.student.ui.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.starisle.student.data.api.ChatUiMessage
 import com.starisle.student.data.api.LocalChatTurn
+import com.starisle.student.data.db.MemoryDao
+import com.starisle.student.data.db.entity.ChatHistory
+import com.starisle.student.data.db.entity.ChatSession
 import com.starisle.student.data.repo.AiRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 /**
@@ -22,48 +33,70 @@ data class AiState(
 )
 
 /**
- * 本地模型单轮回复结果。
- */
-data class ChatReply(
-    /** 递增序号，用于 UI 区分不同的回复事件 */
-    val seq: Long,
-    val content: String,
-    val riskLevel: String,
-    val model: String,
-    val elapsedMs: Long,
-)
-
-/**
  * AI ViewModel（对应 Dart AiStateNotifier）。
  *
- * 通过 StateFlow 暴露状态，UI 通过 collect 观察。
- * 所有操作在 viewModelScope 中协程执行，完成后更新 result / error。
+ * 对话消息以 Room `chat_history` 为唯一数据源，实现：
+ * - 会话持久化（12 小时无消息自动新开会话）；
+ * - 错误气泡落库，并支持 `retryLast()` 重试最后一条用户消息；
+ * - 危机关键词命中时先落一条热线提示，再交给模型共情。
  */
 @HiltViewModel
 class AiViewModel @Inject constructor(
     private val aiRepository: AiRepository,
+    private val memoryDao: MemoryDao,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
+
+    private val prefs = appContext.getSharedPreferences("starisle_settings", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(AiState())
     val state: StateFlow<AiState> = _state.asStateFlow()
 
-    // ===== 本地模型对话状态 =====
-
     private val _chatSending = MutableStateFlow(false)
     val chatSending: StateFlow<Boolean> = _chatSending.asStateFlow()
-
-    private val _chatReply = MutableStateFlow<ChatReply?>(null)
-    val chatReply: StateFlow<ChatReply?> = _chatReply.asStateFlow()
-
-    private val _chatError = MutableStateFlow<String?>(null)
-    val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
     private val _serverUrl = MutableStateFlow(aiRepository.localServerUrl())
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
 
-    // 对话上下文（仅保留最近 12 条，避免 prompt 过长拖慢本地推理）
+    /** 当前会话 ID（12 小时内复用，超时新开） */
+    private val sessionId: String = resolveSessionId()
+
+    /** 聊天消息列表（Room → UI） */
+    val messages: StateFlow<List<ChatUiMessage>> = memoryDao.observeChatHistory(sessionId)
+        .map { rows ->
+            rows.map { row ->
+                ChatUiMessage(
+                    id = row.id,
+                    senderId = row.senderId,
+                    senderName = row.senderName,
+                    content = row.content,
+                    sentAt = row.sentAt,
+                    isUser = row.senderId == SENDER_ME,
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 对话上下文（最近 12 条，避免 prompt 过长拖慢本地推理） */
     private val history = mutableListOf<LocalChatTurn>()
-    private var replySeq = 0L
+
+    /** 最近一次用户输入，供 [retryLast] 复用 */
+    private var lastUserText: String? = null
+
+    init {
+        viewModelScope.launch {
+            val rows = memoryDao.observeChatHistory(sessionId).first()
+            rows.filter { it.senderId == SENDER_ME || it.senderId == SENDER_XIAOXING }
+                .forEach { row ->
+                    history += LocalChatTurn(
+                        role = if (row.senderId == SENDER_ME) "user" else "assistant",
+                        content = row.content,
+                    )
+                }
+            while (history.size > 12) history.removeAt(0)
+            lastUserText = rows.lastOrNull { it.senderId == SENDER_ME }?.content
+        }
+    }
 
     /**
      * 向本地训练模型发送一条消息。
@@ -72,32 +105,114 @@ class AiViewModel @Inject constructor(
      * @param text   用户输入
      */
     fun sendChatMessage(userId: String, text: String) {
-        if (text.isBlank() || _chatSending.value) return
+        sendToModel(userId, text, appendUserMessage = true)
+    }
+
+    /** 重试最后一条用户消息（不重复写入用户气泡） */
+    fun retryLast() {
+        val userId = com.starisle.student.util.DeviceIdentity.userId(appContext)
+        val text = lastUserText ?: return
+        sendToModel(userId, text, appendUserMessage = false)
+    }
+
+    private fun sendToModel(userId: String, raw: String, appendUserMessage: Boolean) {
+        val text = raw.trim()
+        if (text.isEmpty() || _chatSending.value) return
+
         viewModelScope.launch {
             _chatSending.value = true
-            _chatError.value = null
+            lastUserText = text
+            prefs.edit().putLong(KEY_SESSION_LAST_ACTIVE, System.currentTimeMillis()).apply()
+            val now = System.currentTimeMillis()
+
+            if (appendUserMessage) {
+                insertMessage(SENDER_ME, "我", text, now)
+                touchSession(text, now)
+                // 危机关键词：先给热线提示，再交由模型继续共情
+                if (CRISIS_KEYWORDS.any { text.contains(it) }) {
+                    insertMessage(
+                        SENDER_XIAOXING,
+                        "小星",
+                        "我感受到了你的痛苦，你不是一个人。如果你需要立即帮助，" +
+                            "请拨打心理援助热线 010-82951332（24 小时）。",
+                        now,
+                    )
+                }
+            }
+
             runCatching {
                 aiRepository.chatWithLocalModel(
                     userId = userId,
-                    message = text.trim(),
+                    message = text,
                     history = history.toList(),
                 )
             }.onSuccess { resp ->
-                history += LocalChatTurn(role = "user", content = text.trim())
+                history += LocalChatTurn(role = "user", content = text)
                 history += LocalChatTurn(role = "assistant", content = resp.response)
                 while (history.size > 12) history.removeAt(0)
-                replySeq += 1
-                _chatReply.value = ChatReply(
-                    seq = replySeq,
-                    content = resp.response,
-                    riskLevel = resp.riskLevel,
-                    model = resp.model,
-                    elapsedMs = resp.responseTimeMs,
-                )
+
+                memoryDao.deleteSystemMessages(sessionId)
+                insertMessage(SENDER_XIAOXING, "小星", resp.response, System.currentTimeMillis())
+                touchSession(resp.response, System.currentTimeMillis())
             }.onFailure { e ->
-                _chatError.value = e.message ?: e.toString()
+                // 同一错误只保留一条气泡
+                memoryDao.deleteSystemMessages(sessionId)
+                insertMessage(
+                    SENDER_SYSTEM,
+                    "系统",
+                    "小星暂时没能连上服务器，请检查手机与电脑是否在同一网络：${e.message ?: e}",
+                    System.currentTimeMillis(),
+                )
             }
             _chatSending.value = false
+        }
+    }
+
+    private suspend fun insertMessage(
+        senderId: String,
+        senderName: String,
+        content: String,
+        sentAt: Long,
+    ) {
+        memoryDao.insertChatHistory(
+            ChatHistory(
+                id = UUID.randomUUID().toString(),
+                sessionId = sessionId,
+                senderId = senderId,
+                senderName = senderName,
+                content = content,
+                sentAt = sentAt,
+                expiresAt = sentAt + CHAT_TTL_MS,
+            )
+        )
+    }
+
+    private suspend fun touchSession(lastMessage: String, at: Long) {
+        memoryDao.insertChatSession(
+            ChatSession(
+                id = sessionId,
+                title = "和小星的对话",
+                lastMessage = lastMessage.take(50),
+                lastMessageAt = at,
+                createdAt = at,
+                expiresAt = at + CHAT_TTL_MS,
+            )
+        )
+    }
+
+    private fun resolveSessionId(): String {
+        val now = System.currentTimeMillis()
+        val saved = prefs.getString(KEY_SESSION_ID, null)
+        val lastActive = prefs.getLong(KEY_SESSION_LAST_ACTIVE, 0L)
+        return if (!saved.isNullOrBlank() && now - lastActive < SESSION_IDLE_MS) {
+            saved
+        } else {
+            UUID.randomUUID().toString().also {
+                prefs.edit()
+                    .putString(KEY_SESSION_ID, it)
+                    .putLong(KEY_SESSION_LAST_ACTIVE, now)
+                    .apply()
+            }
         }
     }
 
@@ -192,5 +307,25 @@ class AiViewModel @Inject constructor(
                     )
                 }
         }
+    }
+
+    companion object {
+        private const val SENDER_ME = "me"
+        private const val SENDER_XIAOXING = "xiaoxing"
+        private const val SENDER_SYSTEM = "system"
+
+        private const val KEY_SESSION_ID = "chat_session_id"
+        private const val KEY_SESSION_LAST_ACTIVE = "chat_session_last_active"
+
+        /** 12 小时内继续同一会话 */
+        private const val SESSION_IDLE_MS = 12L * 60 * 60 * 1000
+
+        /** 聊天记录保留 30 天 */
+        private const val CHAT_TTL_MS = 30L * 24 * 60 * 60 * 1000
+
+        private val CRISIS_KEYWORDS = listOf(
+            "自杀", "想死", "活着没意思", "结束生命", "不想活了",
+            "self-harm", "suicide", "kill myself",
+        )
     }
 }

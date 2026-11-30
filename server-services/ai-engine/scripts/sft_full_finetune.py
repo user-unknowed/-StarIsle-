@@ -115,8 +115,10 @@ def run_simulation(cfg: Dict[str, Any], steps: int = 100) -> Dict[str, Any]:
 # -------- 真正训练（FULL/LORA/CPU_OFFLOAD）
 def do_train(mode: TrainingMode, model_name: str, max_seq: int,
              epochs: int, batch: int, grad_acc: int, lr: float, smoke: bool,
-             resume: Optional[str] = None, data_file: Path = None
+             resume: Optional[str] = None, data_file: Path = None,
+             out_dir: Optional[Path] = None
              ) -> Dict[str, Any]:
+    out = out_dir or OUT
     import torch
     from transformers import (AutoModelForCausalLM, AutoTokenizer,
         TrainingArguments, Trainer, DataCollatorForLanguageModeling, set_seed)
@@ -167,8 +169,8 @@ def do_train(mode: TrainingMode, model_name: str, max_seq: int,
         model = AutoModelForCausalLM.from_pretrained(model_name, **kw)
         model.config.use_cache = False
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    ta = TrainingArguments(output_dir=str(OUT),
+    out.mkdir(parents=True, exist_ok=True)
+    ta = TrainingArguments(output_dir=str(out),
         learning_rate=lr, per_device_train_batch_size=batch,
         per_device_eval_batch_size=batch, gradient_accumulation_steps=grad_acc,
         num_train_epochs=epochs,
@@ -207,7 +209,7 @@ def do_train(mode: TrainingMode, model_name: str, max_seq: int,
     ev = trainer.evaluate(); ev["eval_samples"] = len(tk["test"])
     try: ev["perplexity"] = math.exp(ev["eval_loss"])
     except Exception: ev["perplexity"] = None
-    fd = OUT / "final_model"
+    fd = out / "final_model"
     if mode == TrainingMode.LORA:
         try:
             # 合并前先落到 CPU，避免 8GB 显存上同时持有权重与合并副本导致 OOM
@@ -225,7 +227,7 @@ def do_train(mode: TrainingMode, model_name: str, max_seq: int,
                "training_time": elapsed, "train_metrics": m, "eval_metrics": ev,
                "loss_curve": loss_curve, "completed": True,
                "completed_at": datetime.now().isoformat(timespec="seconds")}
-    (OUT / "training_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    (out / "training_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return summary
 
 # -------- CLI
@@ -243,8 +245,10 @@ def main():
                     help="显式允许 SIMULATION：不真正训练，产物只写入 *_SIMULATION 目录")
     ap.add_argument("--resume", default=None, help="从指定 checkpoint 目录续训")
     ap.add_argument("--data-file", default=None, help="训练数据集 JSONL 路径（默认 data/sft_dataset_xiaoxing.jsonl）")
+    ap.add_argument("--out", default=None, help="输出目录（默认 models/sft_xiaoxing_v1）")
     args = ap.parse_args()
     data_file = Path(args.data_file) if args.data_file else SFT_JSONL
+    out_dir = Path(args.out) if args.out else OUT
     if not data_file.exists(): raise FileNotFoundError(data_file)
     params = probe_params(args.model)
     log.info("Model %s ≈ %.2fB params", args.model, params / 1e9)
@@ -272,7 +276,8 @@ def main():
         s = do_train(mode, args.model, args.max_seq_len,
                      epochs=1 if args.smoke else args.epochs,
                      batch=args.batch, grad_acc=grad_acc, lr=args.lr,
-                     smoke=args.smoke, resume=args.resume, data_file=data_file)
+                     smoke=args.smoke, resume=args.resume, data_file=data_file,
+                     out_dir=out_dir)
     except Exception:
         # 训练失败就如实失败：完整堆栈 + 非零退出，不做任何降级伪装
         log.exception("训练失败（未生成真实产物）")

@@ -12,9 +12,11 @@ main.py - 星屿 AI 对话引擎 FastAPI 应用入口
     - app.utils：数据库连接等基础设施
     - dotenv：从 .env 文件加载环境变量
 """
+import json
 import os
 import time
 import uuid
+from urllib.parse import parse_qsl
 from dotenv import load_dotenv
 
 # 加载环境变量：必须早于 transformers/huggingface_hub 导入，
@@ -40,6 +42,14 @@ from app.services.assessment_service import AssessmentService
 from app.services.submission_service import SubmissionService
 from app.services.emergency_service import EmergencyService
 from app.services.mood_service import MoodService
+from app.services.payment_service import PaymentService
+from app.services.compliance_filter import (
+    sanitize_reply,
+    ensure_boundary,
+    clean_chat_text,
+    guard_privacy_claims,
+    is_self_harm_method_request,
+)
 from contextlib import asynccontextmanager
 
 def _autodiscover_skills():
@@ -84,6 +94,7 @@ assessment_service = AssessmentService()   # 量表服务
 submission_service = SubmissionService()   # 投稿服务
 emergency_service = EmergencyService()     # 紧急求助服务
 mood_service = MoodService()               # 情绪打卡服务
+payment_service = PaymentService()         # 支付宝「支持一下」收款服务
 community_service = CommunityService(user_service)  # 社区服务
 
 @asynccontextmanager
@@ -125,6 +136,18 @@ async def lifespan(app: FastAPI):
         print(f"[AI-Engine] 心理健康知识库加载完成，共 {mh_count} 条（含进食障碍、PTSD）")
     else:
         print("[AI-Engine] 未找到 knowledge_base_mental_health.json，跳过该来源")
+
+    # 加载心理科普知识库（面向学生日常自助，含呼吸放松、考试焦虑、睡眠、求助渠道）
+    edu_kb_file = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data",
+        "knowledge_base_psych_edu.json"
+    )
+    if os.path.exists(edu_kb_file):
+        edu_count = await knowledge_service.import_from_json(edu_kb_file)
+        print(f"[AI-Engine] 心理科普知识库加载完成，共 {edu_count} 条")
+    else:
+        print("[AI-Engine] 未找到 knowledge_base_psych_edu.json，跳过该来源")
 
     # 加载数学笑话知识库（用于“讲个笑话”时随机取一条直接输出）
     joke_kb_file = os.path.join(
@@ -189,8 +212,8 @@ async def internal_token_guard(request: Request, call_next):
     Returns:
         下游响应，或 401 拒绝响应
     """
-    # 仅在配置了内部令牌且非健康检查时启用
-    if _internal_api_key and request.url.path != "/health":
+    # 仅在配置了内部令牌且非健康检查/支付宝回调时启用
+    if _internal_api_key and request.url.path not in ("/health", "/support/notify"):
         if request.headers.get("X-Internal-Token") != _internal_api_key:
             return JSONResponse(status_code=401, content={"detail": "internal service only"})
     return await call_next(request)
@@ -280,11 +303,13 @@ async def chat(request: ChatRequest):
     try:
         start_time = time.time()
 
-        # 风险检测前置：红色风险直接返回固定危机话术，避免进入模型生成（MVP FR-6.3）
+        # 风险检测前置：红色风险或索取自伤方法时直接返回固定危机话术，避免进入模型生成（MVP FR-6.3）
         risk_level = await risk_service.detect_risk(
             user_id=request.user_id,
             content=request.message
         )
+        if is_self_harm_method_request(request.message):
+            risk_level = "red"
         if risk_level == "red":
             emotion_tags = await emotion_service.analyze(request.message)
             return ChatResponse(
@@ -308,10 +333,22 @@ async def chat(request: ChatRequest):
 
         # 情绪分析：识别消息中蕴含的情绪标签
         emotion_tags = await emotion_service.analyze(request.message)
-        
+
+        # 合规后处理：删除夸大能力/医疗承诺类表述，校正绝对化隐私承诺，补齐边界说明（首轮必须声明），清理残留符号
+        safe_content = clean_chat_text(
+            guard_privacy_claims(
+                ensure_boundary(
+                    request.message,
+                    sanitize_reply(response["content"]),
+                    first_turn=not request.context,
+                ),
+                request.message,
+            )
+        )
+
         # 组装响应，附带 RAG 增强与知识库模式标记
         return ChatResponse(
-            response=response["content"],
+            response=safe_content,
             risk_level=risk_level,
             emotion_tags=emotion_tags,
             response_time_ms=response["response_time_ms"],
@@ -359,7 +396,7 @@ async def chat_completions(request: ChatCompletionRequest):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": content},
+                    "message": {"role": "assistant", "content": sanitize_reply(content)},
                     "finish_reason": "stop",
                 }
             ],
@@ -881,6 +918,70 @@ async def request_help(request: HelpRequestRequest):
     return emergency_service.record_help_request(request.user_id, request.reason)
 
 
+# ==================== 支持一下（支付宝收款） API ====================
+# 订单码支付 alipay.trade.precreate：商家出码、用户支付宝主扫。
+# 支付结果以查询接口/异步通知为准，前台状态不可信。
+
+class SupportPrecreateRequest(BaseModel):
+    """支持订单预下单请求：金额 0.01~200 元。"""
+    user_id: str                               # 支持者用户 ID
+    amount: float                              # 支持金额（元）
+    note: Optional[str] = ""                   # 备注（可选）
+
+class SupportQueryRequest(BaseModel):
+    """支持订单查询请求。"""
+    out_trade_no: str                          # 商户订单号
+
+@app.post("/support/precreate")
+async def support_precreate(request: SupportPrecreateRequest):
+    """
+    生成「支持一下」付款二维码（支付宝订单码预下单）。
+
+    Returns:
+        dict: out_trade_no / qr_code / amount / status
+
+    Raises:
+        HTTPException: 金额非法返回 400；支付未开通或网关错误返回 503
+    """
+    try:
+        return payment_service.precreate(request.user_id, request.amount, request.note or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+@app.post("/support/query")
+async def support_query(request: SupportQueryRequest):
+    """
+    查询支持订单支付状态（以支付宝官方结果为准）。
+
+    Returns:
+        dict: out_trade_no / status / trade_no / paid_at
+
+    Raises:
+        HTTPException: 网关错误返回 503
+    """
+    try:
+        return payment_service.query(request.out_trade_no)
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+@app.post("/support/notify")
+async def support_notify(request: Request):
+    """
+    支付宝异步通知回调（生产环境可选启用）。
+
+    验签通过返回 "success"，否则返回 "failure"（支付宝会重试）。
+    """
+    # 用标准库 parse_qsl 解析表单，避免引入 python-multipart 依赖
+    body = (await request.body()).decode("utf-8", errors="replace")
+    form = dict(parse_qsl(body, keep_blank_values=True))
+    if not payment_service.verify_notify(form):
+        return JSONResponse(content="failure")
+    payment_service.apply_notify(form)
+    return JSONResponse(content="success")
+
+
 # ==================== 知识库推荐 API ====================
 
 @app.get("/knowledge/recommend/{user_id}")
@@ -929,6 +1030,65 @@ async def recommend_articles(user_id: str, context_hint: str = ""):
 
     recommendations = await knowledge_service.recommend_for_user(user_id, enriched_context)
     return {"recommendations": recommendations, "memory_used": bool(enriched_context)}
+
+
+# ==================== 投诉举报 API ====================
+# 依据《生成式人工智能服务管理暂行办法》第十五条：提供便捷的投诉举报入口，
+# 公布处理流程与反馈时限（15 个工作日）。
+
+class FeedbackRequest(BaseModel):
+    """举报请求体。reason 必填，其余为可选上下文。"""
+    user_id: str = ""
+    target_type: str = "ai_reply"   # ai_reply | post | other
+    target_id: Optional[str] = None
+    reason: str
+    detail: Optional[str] = None
+    contact: Optional[str] = None
+
+
+FEEDBACK_SLA_WORKDAYS = 15
+_feedback_dir = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "feedback"
+)
+
+
+@app.post("/feedback")
+async def submit_feedback(request: FeedbackRequest):
+    """
+    提交投诉举报并返回回执号。
+
+    落盘失败（磁盘/权限等）时仍返回可用回执，避免用户无法举报。
+    """
+    reason = (request.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="请选择举报原因")
+
+    now = time.time()
+    stamp = time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    receipt_id = f"FB-{stamp}-{uuid.uuid4().hex[:6].upper()}"
+    record = {
+        "receipt_id": receipt_id,
+        "user_id": request.user_id,
+        "target_type": request.target_type,
+        "target_id": request.target_id,
+        "reason": reason,
+        "detail": (request.detail or "")[:2000],
+        "contact": request.contact,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+    }
+    try:
+        os.makedirs(_feedback_dir, exist_ok=True)
+        with open(os.path.join(_feedback_dir, "feedback.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print(f"[Feedback] 举报记录写入失败: {e}")
+
+    return {
+        "receipt_id": receipt_id,
+        "status": "accepted",
+        "sla_workdays": FEEDBACK_SLA_WORKDAYS,
+        "message": f"我们会在 {FEEDBACK_SLA_WORKDAYS} 个工作日内处理并反馈",
+    }
 
 
 if __name__ == "__main__":

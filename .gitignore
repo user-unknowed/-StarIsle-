@@ -35,6 +35,12 @@ logs/
 # 本机私有训练数据（含个人健康信息，禁止提交/上传）
 server-services/ai-engine/data/private/
 
+# 运行时用户数据与训练/评测数据（含个人信息，禁止提交）
+/data/
+server-services/ai-engine/data/feedback/
+server-services/ai-engine/data/sft_dataset_xiaoxing_v2.jsonl
+server-services/ai-engine/data/boundary_eval_xiaoxing.jsonl
+
 # 留言墙目录：只含 .env/.dev.vars 密钥与 wrangler/node_modules 缓存，无源码，不提交
 message-wall/
 

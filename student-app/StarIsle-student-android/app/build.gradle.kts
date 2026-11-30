@@ -21,13 +21,15 @@ android {
         applicationId = "com.starisle.student"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.2"
+        versionCode = 6
+        versionName = "1.1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
         buildConfigField("String", "DEFAULT_AI_BASE_URL", "\"$starIsleAiBaseUrl\"")
+        // debug 留空（跳过验签），release 覆盖为真实签名指纹
+        buildConfigField("String", "EXPECTED_SIGNATURE_SHA256", "\"\"")
     }
 
     buildTypes {
@@ -104,6 +106,9 @@ dependencies {
     implementation("com.squareup.retrofit2:converter-moshi:2.11.0")
     implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
     implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+
+    // ZXing core：本地生成「支持一下」支付宝付款二维码
+    implementation("com.google.zxing:core:3.5.3")
 
     // Room
     implementation("androidx.room:room-runtime:2.6.1")

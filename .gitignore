@@ -41,8 +41,7 @@ server-services/ai-engine/data/feedback/
 server-services/ai-engine/data/sft_dataset_xiaoxing_v2.jsonl
 server-services/ai-engine/data/boundary_eval_xiaoxing.jsonl
 
-# 留言墙目录：只含 .env/.dev.vars 密钥与 wrangler/node_modules 缓存，无源码，不提交
-message-wall/
+# 留言墙：密钥/缓存由内层 message-wall/.gitignore 忽略，源码正常提交
 
 # 本机训练环境与产出（体积大，禁止提交）
 .starisle-train/

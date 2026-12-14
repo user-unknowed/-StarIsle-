@@ -1,0 +1,102 @@
+name: Message Wall CI/CD
+
+# 树苗的轻语留言墙：单元测试 + Cloudflare Pages 发布
+# 发布依赖仓库 Secrets：CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID
+# 未配置时部署步骤自动跳过，仅执行测试与产物打包。
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'message-wall/**'
+      - '.github/workflows/message-wall-ci.yml'
+  pull_request:
+    paths:
+      - 'message-wall/**'
+      - '.github/workflows/message-wall-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: message-wall-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: message-wall
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: './message-wall/package-lock.json'
+
+      - name: Install production dependencies
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
+
+  deploy:
+    name: Deploy to Cloudflare Pages
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: message-wall-production
+      url: https://little-trees-whiss.pages.dev
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: './message-wall/package-lock.json'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Check Cloudflare credentials
+        id: cf
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CF_TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID，跳过发布"
+          fi
+
+      - name: Deploy message wall to Pages
+        if: steps.cf.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        # 在 message-wall 目录执行，使 wrangler 同时打包 ./functions 与 deploy/cf 静态资源
+        run: npx wrangler pages deploy deploy/cf --project-name little-trees-whiss --branch main
+
+      - name: Upload Toy publish package
+        uses: actions/upload-artifact@v4
+        with:
+          name: message-wall-toy
+          path: |
+            message-wall/deploy/toy
+            message-wall/deploy/toy-cover.jpg
+          if-no-files-found: error
+          retention-days: 30

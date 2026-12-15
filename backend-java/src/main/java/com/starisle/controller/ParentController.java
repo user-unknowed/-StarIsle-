@@ -24,8 +24,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -195,46 +193,28 @@ public class ParentController {
 
     /**
      * 获取当前家长绑定的所有孩子
+     * 列表只回传绑定元信息：未授权或学生未同意的孩子返回脱敏摘要（不含心情、风险与打卡），
+     * 保证家长仍能看到“待授权”条目并发起授权，同时不泄露学生个人数据。
      *
      * @HTTP GET /api/v1/parents/children
      * @return 孩子绑定列表
      */
     @GetMapping("/children")
-    public ResponseEntity<ApiResponse<List<ChildBindingResponse>>> getChildren(HttpServletRequest httpRequest) {
+    public ResponseEntity<ApiResponse<List<ChildBindingResponse>>> getChildren() {
         String parentId = getCurrentUserId();
         List<ParentStudentBinding> bindings = parentService.getChildren(parentId);
 
-        // 门禁：孩子心情与风险属于学生个人数据，需绑定已授权且学生本人同意监护人查看
-        List<Map<String, Object>> blocked = new ArrayList<>();
-        ParentStudentBinding firstBlocked = null;
-        boolean firstBlockedAuthorized = false;
-        for (ParentStudentBinding binding : bindings) {
-            boolean bindingAuthorized = Boolean.TRUE.equals(binding.getAuthorized());
-            boolean studentConsented = consentService.isActive(
-                    binding.getStudentId(), ConsentScope.GUARDIAN_MOOD_VIEW.name());
-            if (!bindingAuthorized || !studentConsented) {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("bindingId", binding.getId());
-                item.put("studentId", binding.getStudentId());
-                item.put("reason", bindingAuthorized ? "STUDENT_CONSENT_MISSING" : "BINDING_NOT_AUTHORIZED");
-                blocked.add(item);
-                if (firstBlocked == null) {
-                    firstBlocked = binding;
-                    firstBlockedAuthorized = bindingAuthorized;
-                }
-            }
-        }
-        if (firstBlocked != null) {
-            Map<String, Object> context = new LinkedHashMap<>();
-            context.put("blockedBindings", blocked);
-            consentService.requireGuardianView(firstBlocked.getStudentId(), firstBlockedAuthorized,
-                    httpRequest, "GET /api/v1/parents/children", context);
-        }
-
-        // 查询并转换为响应
+        // 门禁：心情与风险属于学生个人数据，未授权/未同意的孩子仅返回脱敏摘要
         List<ChildBindingResponse> children = bindings
                 .stream()
-                .map(this::toChildBindingResponse)
+                .map(binding -> {
+                    boolean bindingAuthorized = Boolean.TRUE.equals(binding.getAuthorized());
+                    boolean studentConsented = consentService.isActive(
+                            binding.getStudentId(), ConsentScope.GUARDIAN_MOOD_VIEW.name());
+                    return bindingAuthorized && studentConsented
+                            ? toChildBindingResponse(binding)
+                            : toBindingSummary(binding);
+                })
                 .collect(Collectors.toList());
         return ResponseEntity.ok(ApiResponse.success(children));
     }

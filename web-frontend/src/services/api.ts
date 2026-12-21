@@ -25,6 +25,22 @@ import type {
   AssessmentResult,
 } from '../types';
 
+/**
+ * 后端绑定关系 DTO：Java 侧字段名为 id（见 api-docs 中 ChildBindingResponse），
+ * 前端模型统一使用 bindingId，这里在 API 边界做一次归一化，避免把 undefined 当作 ID 使用。
+ */
+type ChildBindingDto = Omit<ChildBinding, 'bindingId'> & { id: string };
+
+/**
+ * 将后端绑定 DTO 归一化为前端模型
+ * @param dto - 后端返回的绑定关系
+ * @returns 含 bindingId 的绑定关系
+ */
+function toChildBinding(dto: ChildBindingDto): ChildBinding {
+  const { id, ...rest } = dto;
+  return { ...rest, bindingId: id };
+}
+
 // ==================== 认证模块（对接 /api/v1/auth） ====================
 
 /** 认证相关 API：登录、注册、第三方登录、手机号登录、短信验证码、获取用户信息 */
@@ -303,14 +319,14 @@ export const parentApi = {
    * @returns 绑定关系对象
    */
   bindStudent: (data: BindChildRequest) =>
-    post<ChildBinding>('/v1/parents/children/bind', data),
+    post<ChildBindingDto>('/v1/parents/children/bind', data).then(toChildBinding),
 
   /**
    * 获取已绑定孩子列表
    * @returns 绑定关系列表
    */
   listChildren: () =>
-    get<ChildBinding[]>('/v1/parents/children'),
+    get<ChildBindingDto[]>('/v1/parents/children').then((list) => list.map(toChildBinding)),
 
   /**
    * 获取单个孩子绑定详情
@@ -318,7 +334,7 @@ export const parentApi = {
    * @returns 绑定关系对象
    */
   getChild: (bindingId: string) =>
-    get<ChildBinding>(`/v1/parents/children/${bindingId}`),
+    get<ChildBindingDto>(`/v1/parents/children/${bindingId}`).then(toChildBinding),
 
   /**
    * 授权孩子绑定（学生端发起绑定后由家长确认）
@@ -327,7 +343,7 @@ export const parentApi = {
    * @returns 更新后的绑定关系
    */
   authorizeChild: (bindingId: string, data: AuthorizeChildRequest = {}) =>
-    post<ChildBinding>(`/v1/parents/children/${bindingId}/authorize`, data),
+    post<ChildBindingDto>(`/v1/parents/children/${bindingId}/authorize`, data).then(toChildBinding),
 
   /**
    * 解除孩子绑定

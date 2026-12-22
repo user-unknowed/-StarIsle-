@@ -101,7 +101,7 @@ fun MoodDetailScreen(
                 }
                 Column {
                     Text("情绪趋势详情", fontWeight = FontWeight.Bold)
-                    Text(child?.studentNickname ?: "",
+                    Text(child?.displayName ?: "",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
             }

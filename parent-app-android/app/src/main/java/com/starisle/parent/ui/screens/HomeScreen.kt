@@ -123,7 +123,7 @@ fun HomeScreen(
                             Text("孩子情绪状态", color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text(selectedChild?.studentNickname ?: "请先绑定孩子",
+                        Text(selectedChild?.displayName ?: "请先绑定孩子",
                             color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(

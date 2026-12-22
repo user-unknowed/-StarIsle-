@@ -476,14 +476,14 @@ private fun ChildRow(child: com.starisle.parent.data.models.ChildBinding) {
             color = Indigo500
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(child.studentNickname.firstOrNull()?.toString() ?: "?",
+                Text(child.displayName.firstOrNull()?.toString() ?: "?",
                     color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(child.studentNickname, fontWeight = FontWeight.Medium)
+                Text(child.displayName, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier.size(8.dp).clip(CircleShape).background(riskColor)

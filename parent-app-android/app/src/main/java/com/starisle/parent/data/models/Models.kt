@@ -19,12 +19,17 @@ data class ParentUser(
 
 /**
  * 孩子绑定关系
+ *
+ * 注意：后端 ChildBindingResponse 的绑定 ID 字段名为 id，且 studentNickname 允许为空，
+ * 因此 bindingId 必须带默认值、studentNickname 必须可空，否则 Moshi 解析会抛 JsonDataException
+ * （缺少 bindingId、昵称为 null），导致整个列表降级为示例数据；
+ * 解析后需调用 [normalized] 把 id 归一化到 bindingId。
  */
 @JsonClass(generateAdapter = true)
 data class ChildBinding(
-    val bindingId: String,
+    val bindingId: String = "",
     val studentId: String,
-    val studentNickname: String,
+    val studentNickname: String? = null,
     val studentAvatar: String? = null,
     val authorized: Boolean = false,
     val createdAt: String,
@@ -35,7 +40,22 @@ data class ChildBinding(
     val riskLevel: String? = null,
     val lastCheckinDate: String? = null,
     @Json(name = "id") val legacyId: String? = null
-)
+) {
+    /** 展示用昵称：后端允许昵称为空，避免 UI 直接渲染 null */
+    val displayName: String
+        get() = studentNickname?.takeIf { it.isNotBlank() } ?: "未命名孩子"
+}
+
+/**
+ * 将后端绑定 DTO 归一化为前端模型：后端字段名为 id，前端统一使用 bindingId。
+ *
+ * 少了这一步，列表接口返回的每条绑定 bindingId 都是空串，
+ * 家长点击授权/解绑时会拿空 ID 调接口，且 UI 侧无法区分真实数据与示例数据。
+ *
+ * @return 补齐 bindingId 的绑定关系
+ */
+fun ChildBinding.normalized(): ChildBinding =
+    if (bindingId.isNotBlank()) this else copy(bindingId = legacyId.orEmpty())
 
 /**
  * 心情记录（孩子）
@@ -74,17 +94,39 @@ data class MoodSummary(
 
 /**
  * 紧急告警
+ *
+ * 注意：后端 EmergencyAlertResponse 的字段名为 id / riskLevel / description / triggeredAt，
+ * 与前端模型的 alertId / level / reason / createdAt 不一致，因此这些字段必须可缺省，
+ * 解析后需调用 [normalized] 归一化，否则真实告警会解析失败并被示例数据替代。
  */
 @JsonClass(generateAdapter = true)
 data class EmergencyAlert(
-    val alertId: String,
+    val alertId: String = "",
     val studentId: String,
-    val level: String,
-    val reason: String,
-    val createdAt: String,
+    val level: String = "",
+    val reason: String = "",
+    val createdAt: String = "",
     val confirmed: Boolean = false,
     val confirmedAt: String? = null,
-    val status: String? = null
+    val status: String? = null,
+    // 后端告警 DTO 字段
+    @Json(name = "id") val legacyId: String? = null,
+    @Json(name = "riskLevel") val rawLevel: String? = null,
+    @Json(name = "description") val rawReason: String? = null,
+    @Json(name = "triggeredAt") val rawCreatedAt: String? = null
+)
+
+/**
+ * 将后端告警 DTO 归一化为前端模型。
+ *
+ * @return 补齐 alertId / level / reason / createdAt 的告警
+ */
+fun EmergencyAlert.normalized(): EmergencyAlert = copy(
+    alertId = alertId.ifBlank { legacyId.orEmpty() },
+    level = level.ifBlank { rawLevel.orEmpty() },
+    reason = reason.ifBlank { rawReason.orEmpty() },
+    createdAt = createdAt.ifBlank { rawCreatedAt.orEmpty() },
+    confirmed = confirmed || status == "confirmed"
 )
 
 /**

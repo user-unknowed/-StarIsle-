@@ -243,14 +243,14 @@ private fun ChildCard(
                     color = Warm400
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(child.studentNickname.firstOrNull()?.toString() ?: "?",
+                        Text(child.displayName.firstOrNull()?.toString() ?: "?",
                             color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(child.studentNickname, fontWeight = FontWeight.Bold)
+                        Text(child.displayName, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(6.dp))
                         if (child.authorized) {
                             Surface(

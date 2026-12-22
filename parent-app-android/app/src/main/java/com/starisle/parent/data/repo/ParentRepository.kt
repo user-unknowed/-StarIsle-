@@ -13,6 +13,7 @@ import com.starisle.parent.data.models.MoodSummary
 import com.starisle.parent.data.models.MoodTrendData
 import com.starisle.parent.data.models.NotificationSettings
 import com.starisle.parent.data.models.ParentUser
+import com.starisle.parent.data.models.normalized
 import kotlinx.coroutines.delay
 import java.util.UUID
 import javax.inject.Inject
@@ -185,7 +186,7 @@ class ParentRepository @Inject constructor(
 
     suspend fun fetchChildren(): Result<List<ChildBinding>> = runCatching {
         delay(300)
-        runCatching { api.listChildren().unwrap() }.getOrElse { mockChildren }
+        runCatching { api.listChildren().unwrap().map { it.normalized() } }.getOrElse { mockChildren }
     }
 
     suspend fun fetchChildMood(bindingId: String, days: Int = 7): Result<List<MoodRecord>> = runCatching {
@@ -194,7 +195,7 @@ class ParentRepository @Inject constructor(
     }
 
     suspend fun bindChild(request: BindChildRequest): Result<ChildBinding> = runCatching {
-        runCatching { api.bindStudent(request).unwrap() }.getOrElse {
+        runCatching { api.bindStudent(request).unwrap().normalized() }.getOrElse {
             ChildBinding(
                 bindingId = "binding_${System.currentTimeMillis()}",
                 studentId = request.studentId,
@@ -206,7 +207,7 @@ class ParentRepository @Inject constructor(
     }
 
     suspend fun authorizeChild(bindingId: String): Result<ChildBinding> = runCatching {
-        api.authorizeChild(bindingId, AuthorizeChildRequest()).unwrap()
+        api.authorizeChild(bindingId, AuthorizeChildRequest()).unwrap().normalized()
     }
 
     suspend fun unbindChild(bindingId: String): Result<Unit> = runCatching {
@@ -216,11 +217,11 @@ class ParentRepository @Inject constructor(
 
     suspend fun fetchAlerts(): Result<List<EmergencyAlert>> = runCatching {
         delay(300)
-        api.getEmergencyAlert().unwrapOrNull()?.let { listOf(it) } ?: emptyList()
+        api.getEmergencyAlert().unwrapOrNull()?.let { listOf(it.normalized()) } ?: emptyList()
     }
 
     suspend fun confirmAlert(alertId: String): Result<EmergencyAlert> = runCatching {
-        api.confirmAlert(alertId).unwrap()
+        api.confirmAlert(alertId).unwrap().normalized()
     }
 
     suspend fun fetchResources(type: String? = null): Result<List<EmergencyResource>> = runCatching {
